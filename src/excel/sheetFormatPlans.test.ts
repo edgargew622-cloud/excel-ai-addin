@@ -622,8 +622,43 @@ test("a formula Excel refuses leaves no empty rule behind", async () => {
   const plan = await prepareConditionalFormatPlan({
     sheet: "Сотрудники", address: "D2:D7", rule: "formula", formula: "=$D2>>5", fillColor: "#FFC7CE"
   });
-  await assert.rejects(() => executeConditionalFormatPlan(plan), (error: any) => error.executionState === "failed_before_write" && /панель убрала/.test(error.message));
+  await assert.rejects(() => executeConditionalFormatPlan(plan), (error: any) => error.executionState === "failed_before_write" && /правила области совпадают/.test(error.message));
   assert.equal(sheet.rules.length, 1);
+});
+
+test("conditional formatting verifies a rejected write in a fresh Office context", async () => {
+  const sheet = staffSheet();
+  const plan = await prepareConditionalFormatPlan({
+    sheet: "Сотрудники", address: "D2:D7", rule: "lessThan", value: 0.25, fillColor: "#C6EFCE"
+  });
+  const run = (Excel as any).run;
+  let contexts = 0;
+  let blockedContextReads = 0;
+  (Excel as any).run = (fn: any) => {
+    contexts++;
+    return run((ctx: any) => {
+      let failed = false;
+      const sync = ctx.sync;
+      ctx.sync = async () => {
+        if (failed) {
+          blockedContextReads++;
+          throw new Error("Context is no longer usable");
+        }
+        if (contexts === 1 && sheet.rules.length) {
+          sheet.rules.length = 0; // Excel rejected the write before changing the workbook.
+          failed = true;
+          throw new Error("Текущий выделенный фрагмент недопустим для этой операции.");
+        }
+        return sync();
+      };
+      return fn(ctx);
+    });
+  };
+  await assert.rejects(() => executeConditionalFormatPlan(plan), (error: any) =>
+    error.executionState === "failed_before_write" && /правила области совпадают/.test(error.message));
+  assert.equal(contexts, 2);
+  assert.equal(blockedContextReads, 0);
+  assert.equal(sheet.rules.length, 0);
 });
 
 test("undo removes the agent's rule even after another rule moved above it", async () => {

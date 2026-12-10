@@ -467,29 +467,34 @@ const keysOf = (rules: readonly RuleSnapshot[]) => rules.map(ruleKey);
  * Убрать правила, которых не было до операции, и проверить, что осталось
  * прежнее. true — правила области снова как до операции.
  */
-async function removeLeftovers(ctx: Excel.RequestContext, range: Excel.Range, before: readonly RuleSnapshot[]): Promise<boolean> {
-  try {
-    const now = await readRuleSnapshots(ctx, range);
-    const wanted = keysOf(before);
-    const extra = now.filter((rule) => {
-      const index = wanted.indexOf(ruleKey(rule));
-      if (index === -1) return true;
-      wanted.splice(index, 1);
-      return false;
-    });
-    // Удаление с конца: номера правил выше удаляемого не сдвигаются.
-    for (const rule of [...extra].reverse()) range.conditionalFormats.getItem(rule.id).delete();
-    if (extra.length) await ctx.sync();
-    const left = await readRuleSnapshots(ctx, range);
-    return JSON.stringify(keysOf(left)) === JSON.stringify(keysOf(before));
-  } catch {
-    return false;
-  }
+async function removeLeftovers(
+  ctx: Excel.RequestContext,
+  range: Excel.Range,
+  before: readonly RuleSnapshot[],
+  plan: ConditionalFormatPlan
+): Promise<boolean> {
+  const now = await readRuleSnapshots(ctx, range);
+  if ([...before, ...now].some(rule => rule.contentUnread)) return false;
+  const expected = JSON.stringify(keysOf(before));
+  if (JSON.stringify(keysOf(now)) === expected) return true;
+
+  // Excel can leave one empty or partially initialized rule after a rejected write.
+  // Leave the rules alone if the old set changed or the extra rule is ambiguous.
+  if (now.length !== before.length + 1) return false;
+  const candidates = now.filter((rule, index) =>
+    rule.type === officeRuleType(plan.request.rule) &&
+    rule.range && withoutSheet(rule.range).replace(/\$/g, "") === plan.resolvedAddress.replace(/\$/g, "") &&
+    JSON.stringify(keysOf(now.filter((_, otherIndex) => otherIndex !== index))) === expected);
+  if (candidates.length !== 1) return false;
+  range.conditionalFormats.getItem(candidates[0].id).delete();
+  await ctx.sync();
+  return JSON.stringify(keysOf(await readRuleSnapshots(ctx, range))) === expected;
 }
 
 export async function executeConditionalFormatPlan(plan: ConditionalFormatPlan) {
   assertPlanWorkbook(plan);
   const { request } = plan;
+  let failedWrite: { where: string; before: RuleSnapshot[] } | undefined;
   return Excel.run(async (ctx) => {
     const sheet = ctx.workbook.worksheets.getItem(plan.target.sheetId);
     sheet.load(["id", "name"]);
@@ -506,7 +511,6 @@ export async function executeConditionalFormatPlan(plan: ConditionalFormatPlan) 
     }
     const functionsChecked = await runFunctionCheck(ctx, sheet, plan.functionCheck);
 
-    let failure: unknown = null;
     try {
       const added = range.conditionalFormats.add(officeRuleType(request.rule) as any);
       if (request.rule === "textContains") {
@@ -548,19 +552,8 @@ export async function executeConditionalFormatPlan(plan: ConditionalFormatPlan) 
         await ctx.sync();
       }
     } catch (error) {
-      failure = error;
-    }
-    if (failure) {
-      // Замер: на неверной формуле Excel отказывает, но пустое правило уже
-      // добавлено. Его надо убрать, иначе отказ оставит след в книге.
-      const message = String((failure as any)?.message ?? failure).replace(/\.+$/, "");
-      const clean = await removeLeftovers(ctx, range, before);
-      throw new ToolExecutionError(
-        clean
-          ? `Excel не принял правило на ${where}: ${message}. Добавленное им пустое правило панель убрала — правила области как до операции.`
-          : `Не удалось определить итог добавления правила на ${where}: ${message}. Перечитайте правила области.`,
-        clean ? "failed_before_write" : "unknown"
-      );
+      failedWrite = { where, before };
+      throw error;
     }
 
     let after: RuleSnapshot[];
@@ -645,6 +638,27 @@ export async function executeConditionalFormatPlan(plan: ConditionalFormatPlan) 
       undoable: undoRecorded,
       ...(undoRecorded ? {} : { undoNote: plan.undoNote ?? "Автоматическая отмена этой операции недоступна." })
     };
+  }).catch(async (failure: unknown) => {
+    if (!failedWrite) throw failure;
+    const { where, before } = failedWrite;
+    const message = String(failure instanceof Error ? failure.message : failure).replace(/\.+$/, "");
+    let clean = false;
+    try {
+      // A rejected sync can leave the request context unusable or holding pending writes.
+      assertPlanWorkbook(plan);
+      clean = await Excel.run(async ctx => {
+        const range = ctx.workbook.worksheets.getItem(plan.target.sheetId).getRange(plan.resolvedAddress);
+        return removeLeftovers(ctx, range, before, plan);
+      });
+    } catch {
+      // Without a verified state, stop the task rather than repeat a write.
+    }
+    throw new ToolExecutionError(
+      clean
+        ? `Excel не принял правило на ${where}: ${message}. Панель проверила, что правила области совпадают с состоянием до операции. Продолжите с остальными правками, если они от этого правила не зависят.`
+        : `Не удалось определить итог добавления правила на ${where}: ${message}. Перечитайте правила области.`,
+      clean ? "failed_before_write" : "unknown"
+    );
   });
 }
 
