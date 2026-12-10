@@ -116,3 +116,13 @@ test("an encryption failure is reported without its details", async (t) => {
   assert.equal(res.text.includes(KEY), false);
   assert.match(res.json.error.message, /журнале сервера/);
 });
+
+test("NVIDIA key can be saved through the panel and enables both models", async (t) => {
+  const { call } = await startApp(t);
+  const saved = await call("PUT", "/api/keys/nvidia", { key: KEY });
+  assert.equal(saved.status, 200);
+  assert.equal(status(saved.json, "nvidia").ready, true);
+  assert.equal(saved.text.includes(KEY), false);
+  assert.deepEqual(availableProviders().find(provider => provider.id === "nvidia")?.models,
+    ["nvidia/nemotron-3.5-bolt-e4b", "poolside/laguna-xs-2.1"]);
+});

@@ -205,6 +205,16 @@ export const PROVIDERS: Provider[] = [
     capabilities: ["chat"],
     taskBudgetMinutes: 30,
     enabled: true
+  },
+  {
+    id: "nvidia",
+    label: "NVIDIA",
+    baseURL: "https://integrate.api.nvidia.com/v1",
+    envKey: "NVIDIA_API_KEY",
+    models: ["nvidia/nemotron-3.5-bolt-e4b", "poolside/laguna-xs-2.1"],
+    defaultModel: "nvidia/nemotron-3.5-bolt-e4b",
+    capabilities: ["chat"],
+    enabled: true
   }
 ];
 

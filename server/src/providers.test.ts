@@ -97,3 +97,24 @@ test("Ollama switches itself on only when a model with tools is found on this co
     setDetectedModels("ollama", []);
   }
 });
+
+test("NVIDIA offers both requested models through the shared endpoint", () => {
+  const nvidia = PROVIDERS.find(provider => provider.id === "nvidia")!;
+  assert.ok(nvidia);
+  assert.equal(providerBaseURL(nvidia), "https://integrate.api.nvidia.com/v1");
+  assert.equal(nvidia.envKey, "NVIDIA_API_KEY");
+  assert.deepEqual(providerModels(nvidia), ["nvidia/nemotron-3.5-bolt-e4b", "poolside/laguna-xs-2.1"]);
+  const saved = process.env.NVIDIA_API_KEY;
+  try {
+    delete process.env.NVIDIA_API_KEY;
+    assert.equal(providerReady(nvidia), false);
+    process.env.NVIDIA_API_KEY = "nvapi-test-key";
+    const listed = availableProviders().find(provider => provider.id === "nvidia")!;
+    assert.deepEqual(listed.models, nvidia.models);
+    assert.equal(listed.defaultModel, nvidia.defaultModel);
+    assert.equal(JSON.stringify(listed).includes("nvapi-test-key"), false);
+  } finally {
+    if (saved === undefined) delete process.env.NVIDIA_API_KEY;
+    else process.env.NVIDIA_API_KEY = saved;
+  }
+});
